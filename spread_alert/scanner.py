@@ -11,6 +11,7 @@ from pathlib import Path
 
 import aiohttp
 
+from spread_alert.bridges import find_bridges
 from spread_alert.cex import known_exchanges, kucoin_level1, load_coins, load_prices
 from spread_alert.config import Config
 from spread_alert.dex import DexClient
@@ -103,6 +104,24 @@ class Scanner:
                     if checked is None:
                         continue
                     item = checked
+                    if item.direction == "dex_dex" and item.chain != item.sell_chain:
+                        routes = await find_bridges(
+                            self.session,
+                            item.chain,
+                            item.address,
+                            item.sell_chain,
+                            item.sell_address,
+                            item.cex_price,
+                        )
+                        if not routes:
+                            log.info(
+                                "Bỏ %s vì không có cầu nào chuyển được %s sang %s",
+                                item.base,
+                                item.chain,
+                                item.sell_chain,
+                            )
+                            continue
+                        item = replace(item, bridges=routes)
                     async with lock:
                         if item.edge_pct < self.config.spread_threshold_pct:
                             continue

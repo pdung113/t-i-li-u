@@ -96,7 +96,7 @@ def _paint_notes(notes: list[str]) -> list[str]:
         safe = html.escape(note)
         if note in {"CEX cho rút cùng chain", "CEX cho nạp cùng chain"}:
             chunk.append(f"+ {safe}")
-        elif note.startswith("Cùng chain"):
+        elif note.startswith("Cùng chain") or note.startswith("Cầu chuyển được"):
             chunk.append(f"+ {safe}")
         elif note.startswith("Chain:") and "Cùng mạng" in note:
             chunk.append(f"+ {safe}")
@@ -213,7 +213,7 @@ def _format_dex_pair(opp: Opportunity) -> str:
     sell_tax = tax_line(opp.sell_buy_tax, opp.sell_sell_tax, opp.sell_transfer_tax)
     if sell_tax:
         lines.append(html.escape(f"Tax {sell_chain}: {sell_tax.removeprefix('Tax DEX: ')}"))
-    lines.extend(_paint_notes(dex_route_lines(opp.chain, opp.sell_chain)))
+    lines.extend(_paint_notes(dex_route_lines(opp.chain, opp.sell_chain, opp.bridges)))
     lines.extend(contract_lines(opp.chain, opp.address))
     lines.extend(contract_lines(opp.sell_chain, opp.sell_address))
     links = []

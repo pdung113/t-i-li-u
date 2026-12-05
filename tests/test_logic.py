@@ -5,6 +5,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
+from spread_alert.bridges import bridge_amount, bridges_from_routes
 from spread_alert.cex import ListedCoin, PriceQuote, _prices_binance, _prices_gate
 from spread_alert.config import Config
 from spread_alert.logic import (
@@ -18,6 +19,7 @@ from spread_alert.logic import (
     cex_spreads,
     dex_spreads,
     chain_id,
+    dex_route_lines,
     clean_address,
     is_ignored_asset,
     pick_pool,
@@ -370,7 +372,8 @@ class LogicTest(unittest.TestCase):
         self.assertTrue(any(line.startswith("Rút ") and "đang mở trên BSC" in line for line in shifted))
         self.assertTrue(any(line.startswith("Rút ") and "đang khóa trên Ethereum" in line for line in shifted))
         self.assertTrue(any(line.startswith("Nạp ") and "đang mở trên Ethereum" in line for line in shifted))
-        self.assertTrue(any("deBridge" in line for line in shifted))
+        self.assertTrue(any("Không gắn tên cầu" in line for line in shifted))
+        self.assertFalse(any("deBridge" in line or "Across" in line or "Superbridge" in line for line in shifted))
 
         deposit_closed = transfer_lines(
             "gate",
@@ -599,6 +602,51 @@ class LogicTest(unittest.TestCase):
             moved = _opportunity(edge_pct=6, cex_price=0.0009683, address="0xabc")
             self.assertFalse(scanner._price_confirmed(moved))
 
+    def test_bridge_list_keeps_only_routes_that_move_the_token(self):
+        payload = {
+            "routes": [
+                {
+                    "steps": [
+                        {
+                            "type": "lifi",
+                            "tool": "across",
+                            "toolDetails": {"name": "AcrossV4"},
+                            "includedSteps": [
+                                {"type": "protocol", "tool": "feeCollection", "toolDetails": {"name": "Integrator Fee"}},
+                                {"type": "cross", "tool": "across", "toolDetails": {"name": "AcrossV4"}},
+                            ],
+                        }
+                    ]
+                },
+                {
+                    "steps": [
+                        {
+                            "type": "lifi",
+                            "tool": "wrapper",
+                            "includedSteps": [{"type": "protocol", "tool": "wrapper", "toolDetails": {"name": "Wrapper"}}],
+                        }
+                    ]
+                },
+                {
+                    "steps": [
+                        {
+                            "type": "lifi",
+                            "tool": "mayan",
+                            "includedSteps": [
+                                {"type": "cross", "tool": "mayan", "toolDetails": {"name": "Mayan (Swift)"}}
+                            ],
+                        }
+                    ]
+                },
+            ]
+        }
+        found = bridges_from_routes(payload)
+        self.assertEqual(found, (("Across", "https://app.across.to"), ("Mayan", "https://mayan.finance")))
+        self.assertEqual(bridges_from_routes({"routes": []}), ())
+        self.assertEqual(bridges_from_routes({"unavailableRoutes": {}}), ())
+        self.assertEqual(bridge_amount(3000, 18), str(int(200 / 3000 * 10**18)))
+        self.assertEqual(bridge_amount(0, 6), str(10**6))
+
     def test_fast_scan_asks_only_contracts_that_already_have_a_pool(self):
         groups = {
             "base": {"0xaaa": ["eth"], "0xbbb": ["empty"]},
@@ -657,7 +705,18 @@ class LogicTest(unittest.TestCase):
         text = format_opportunity(hit)
         self.assertIn("Mua Aerodrome (Base)", text)
         self.assertIn("bán Uniswap (Ethereum)", text)
-        self.assertIn("Superbridge", text)
+        self.assertNotIn("Superbridge", text)
+        self.assertNotIn("app.across.to", text)
+        self.assertIn("Không thấy cầu nào nhận token này", text)
+        checked = format_opportunity(
+            replace(hit, bridges=(("Across", "https://app.across.to"), ("Mayan", "https://mayan.finance")))
+        )
+        self.assertIn("Cầu chuyển được Base → Ethereum: Across https://app.across.to, Mayan https://mayan.finance", checked)
+        self.assertNotIn("Superbridge", checked)
+        self.assertEqual(
+            dex_route_lines("base", "base"),
+            ["Cùng chain Base, không cần cầu"],
+        )
         self.assertIn(f"<code>{base}</code>", text)
         self.assertIn(f"<code>{main}</code>", text)
         copied = format_opportunity(_opportunity(address=main, chain="ethereum"))

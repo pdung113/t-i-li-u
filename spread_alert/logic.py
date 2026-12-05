@@ -425,6 +425,7 @@ class Opportunity:
     sell_buy_tax: float | None = None
     sell_sell_tax: float | None = None
     sell_transfer_tax: float | None = None
+    bridges: tuple[tuple[str, str], ...] = ()
 
 
 def _optional_amount(value: object) -> float | None:
@@ -934,41 +935,6 @@ _CHAIN_LABELS = {
     "mantle": "Mantle",
 }
 
-# Well-known routes only. A bridge still has to list that exact token.
-_BRIDGES: dict[frozenset[str], tuple[tuple[str, str], ...]] = {
-    frozenset({"ethereum", "arbitrum"}): (("Arbitrum Bridge", "https://bridge.arbitrum.io"),),
-    frozenset({"ethereum", "optimism"}): (("Optimism Bridge", "https://app.optimism.io/bridge"),),
-    frozenset({"ethereum", "base"}): (
-        ("Superbridge", "https://superbridge.app"),
-        ("Across", "https://app.across.to"),
-    ),
-    frozenset({"ethereum", "polygon"}): (("Polygon Portal", "https://portal.polygon.technology/bridge"),),
-    frozenset({"ethereum", "bsc"}): (
-        ("deBridge", "https://app.debridge.finance"),
-        ("Stargate", "https://stargate.finance/bridge"),
-    ),
-    frozenset({"ethereum", "avalanche"}): (
-        ("Core", "https://core.app/bridge"),
-        ("Stargate", "https://stargate.finance/bridge"),
-    ),
-    frozenset({"ethereum", "linea"}): (("Linea Bridge", "https://bridge.linea.build"),),
-    frozenset({"ethereum", "scroll"}): (("Scroll Bridge", "https://scroll.io/bridge"),),
-    frozenset({"ethereum", "zksync"}): (("zkSync Bridge", "https://portal.zksync.io/bridge"),),
-    frozenset({"ethereum", "blast"}): (("Blast Bridge", "https://blast.io/bridge"),),
-    frozenset({"ethereum", "mantle"}): (("Mantle Bridge", "https://app.mantle.xyz/bridge"),),
-    frozenset({"ethereum", "solana"}): (
-        ("deBridge", "https://app.debridge.finance"),
-        ("Mayan", "https://mayan.finance"),
-    ),
-    frozenset({"ethereum", "tron"}): (("deBridge", "https://app.debridge.finance"),),
-    frozenset({"arbitrum", "base"}): (("Across", "https://app.across.to"),),
-    frozenset({"arbitrum", "optimism"}): (("Across", "https://app.across.to"), ("Stargate", "https://stargate.finance/bridge")),
-    frozenset({"arbitrum", "polygon"}): (("Across", "https://app.across.to"),),
-    frozenset({"base", "optimism"}): (("Superbridge", "https://superbridge.app"), ("Across", "https://app.across.to")),
-    frozenset({"bsc", "arbitrum"}): (("deBridge", "https://app.debridge.finance"), ("Stargate", "https://stargate.finance/bridge")),
-    frozenset({"bsc", "solana"}): (("deBridge", "https://app.debridge.finance"),),
-}
-
 _WITHDRAW_PAGE = {
     "binance": "https://www.binance.com/en/my/wallet/account/main/withdrawal/crypto/{coin}",
     "gate": "https://www.gate.io/myaccount/withdraw/{coin}",
@@ -985,17 +951,24 @@ def chain_label(chain: str) -> str:
     return _CHAIN_LABELS.get(chain, chain or "?")
 
 
-def dex_route_lines(buy_chain: str, sell_chain: str) -> list[str]:
-    """How to move a coin from the cheap DEX chain to the expensive one."""
+def dex_route_lines(
+    buy_chain: str,
+    sell_chain: str,
+    bridges: tuple[tuple[str, str], ...] = (),
+) -> list[str]:
+    """Name only bridges that were checked for this token. Never guess a bridge."""
     buy = chain_label(buy_chain)
     sell = chain_label(sell_chain)
     if buy_chain and buy_chain == sell_chain:
         return [f"Cùng chain {buy}, không cần cầu"]
-    routes = _BRIDGES.get(frozenset({buy_chain, sell_chain}), ()) if buy_chain and sell_chain else ()
-    if routes:
-        joined = ", ".join(f"{name} {url}" for name, url in routes[:2])
-        return [f"Cầu {buy} → {sell}: {joined}"]
-    return [f"Khác chain {buy} → {sell}. Thử https://app.debridge.finance hoặc https://app.across.to"]
+    shown = []
+    for name, url in bridges[:3]:
+        if not name:
+            continue
+        shown.append(f"{name} {url}".strip() if url else name)
+    if not shown:
+        return [f"Không thấy cầu nào nhận token này từ {buy} sang {sell}"]
+    return [f"Cầu chuyển được {buy} → {sell}: {', '.join(shown)}"]
 
 
 def flag_open(value: object) -> bool | None:
@@ -1133,19 +1106,6 @@ def transfer_lines(exchange: str, base: str, direction: str, pool_chain: str, ga
             lines.append("Không nạp được coin lên sàn")
         return lines
 
-    lines.append(f"Chain đang mở không phải {pool_label}, cần cầu")
-    named = False
-    for chain, label in open_chains[:3]:
-        routes = _BRIDGES.get(frozenset({chain, pool_chain}), ()) if chain and pool_chain else ()
-        if not routes:
-            continue
-        joined = ", ".join(f"{name} {url}" for name, url in routes[:2])
-        if need_withdraw:
-            lines.append(f"Cầu {label} → {pool_label}: {joined}")
-        else:
-            lines.append(f"Cầu {pool_label} → {label}: {joined}")
-        named = True
-    if not named:
-        lines.append("Chưa có cầu riêng cho cặp chain này. Thử https://app.debridge.finance hoặc https://app.across.to")
-    lines.append("Cầu chỉ đi được khi đúng token có trong danh sách. Bản bọc của sàn thường không sang được pool.")
+    opened_on = ", ".join(label for _chain, label in open_chains[:3])
+    lines.append(f"Chain đang mở ({opened_on}) không phải {pool_label}. Không gắn tên cầu khi chưa kiểm tra đúng token.")
     return lines
