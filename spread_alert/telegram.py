@@ -57,10 +57,12 @@ def format_usd(amount: float) -> str:
     return f"${amount:.0f}"
 
 
-def short_address(address: str) -> str:
-    if len(address) <= 14:
-        return address
-    return f"{address[:6]}…{address[-4:]}"
+def contract_lines(chain: str, address: str) -> list[str]:
+    """Full contract on its own line so a tap in Telegram copies only the address."""
+    if not address:
+        return []
+    label = f"Hợp đồng {chain_label(chain)}" if chain else "Hợp đồng"
+    return [f"{html.escape(label)}:", f"<code>{html.escape(address)}</code>"]
 
 
 def trade_url(exchange: str, base: str, pair: str) -> str | None:
@@ -157,7 +159,7 @@ def format_opportunity(opp: Opportunity) -> str:
     if opp.quote_volume:
         lines.append(f"Vol CEX 24h: {format_usd(opp.quote_volume)}")
     lines.extend(_paint_notes(transfer_lines(opp.exchange, opp.base, opp.direction, opp.chain, opp.gates)))
-    lines.append(f"Hợp đồng: <code>{html.escape(short_address(opp.address))}</code>")
+    lines.extend(contract_lines(opp.chain, opp.address))
     links = []
     if opp.url:
         links.append(f'<a href="{html.escape(opp.url, quote=True)}">DexScreener</a>')
@@ -212,9 +214,8 @@ def _format_dex_pair(opp: Opportunity) -> str:
     if sell_tax:
         lines.append(html.escape(f"Tax {sell_chain}: {sell_tax.removeprefix('Tax DEX: ')}"))
     lines.extend(_paint_notes(dex_route_lines(opp.chain, opp.sell_chain)))
-    lines.append(f"Hợp đồng {html.escape(buy_chain)}: <code>{html.escape(short_address(opp.address))}</code>")
-    if opp.sell_address:
-        lines.append(f"Hợp đồng {html.escape(sell_chain)}: <code>{html.escape(short_address(opp.sell_address))}</code>")
+    lines.extend(contract_lines(opp.chain, opp.address))
+    lines.extend(contract_lines(opp.sell_chain, opp.sell_address))
     links = []
     if opp.url:
         links.append(f'<a href="{html.escape(opp.url, quote=True)}">DexScreener {html.escape(buy_chain)}</a>')
@@ -250,7 +251,7 @@ def _format_cex_pair(opp: Opportunity) -> str:
     notes.extend(_status_line("Rút", buy, buy_gates, opp.chain, withdraw=True))
     notes.extend(_status_line("Nạp", sell, sell_gates, opp.chain, withdraw=False))
     lines.extend(_paint_notes(notes))
-    lines.append(f"Hợp đồng: <code>{html.escape(short_address(opp.address))}</code>")
+    lines.extend(contract_lines(opp.chain, opp.address))
     links = []
     buy_url = trade_url(opp.exchange, opp.base, opp.pair)
     sell_pair = f"{opp.dex_symbol}/{opp.quote_symbol}" if opp.quote_symbol else opp.pair

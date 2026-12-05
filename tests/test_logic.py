@@ -658,8 +658,11 @@ class LogicTest(unittest.TestCase):
         self.assertIn("Mua Aerodrome (Base)", text)
         self.assertIn("bán Uniswap (Ethereum)", text)
         self.assertIn("Superbridge", text)
-        self.assertIn(base[:6], text)
-        self.assertIn(main[:6], text)
+        self.assertIn(f"<code>{base}</code>", text)
+        self.assertIn(f"<code>{main}</code>", text)
+        copied = format_opportunity(_opportunity(address=main, chain="ethereum"))
+        self.assertIn(f"<code>{main}</code>", copied)
+        self.assertNotIn("…", copied)
 
         gate = _listing("gate", "ETH", 3200)
         markets[("base", base)].listings.append(gate)
