@@ -157,7 +157,7 @@ Mở PowerShell và dán đúng một dòng này. Cửa sổ tự quét hết v�
 cd $HOME\Desktop\t-i-li-u; .\chay.bat
 ```
 
-Một vòng toàn bộ coin thường khoảng 45 giây đến 1 phút.
+Vòng đầu quét mọi hợp đồng, thường khoảng 45 giây đến 1 phút. Các vòng sau chỉ hỏi lại pool đã có giá, nên ngắn hơn nhiều. Mỗi 10 phút tool quét đủ một lần để bắt pool mới. Không tăng `DEX_REQUESTS_PER_SEC` quá 5: DexScreener sẽ tạm khóa và vòng quét chậm hơn.
 
 Telegram nhận tin `Đã bật theo dõi chênh lệch DEX / CEX`. Chỉ báo khi đường đi dùng được: pool DEX và sàn CEX cùng một mạng, và lệnh đó rút được hoặc nạp được trên đúng mạng đó. Hai sàn CEX cũng được so với nhau khi cùng mạng, sàn rẻ rút được và sàn đắt nạp được. Cùng một coin trên hai pool DEX cũng được so: mua chain đang rẻ, bán chain đang đắt. Ví dụ ETH trên Base thấp hơn ETH trên Ethereum thì tin ghi rõ hai chain và cầu để chuyển. Khác mạng, bị khóa, hoặc sàn không công bố trạng thái thì bỏ qua. Mua trên DEX rồi bán lên CEX chỉ được báo khi sàn đang cho nạp đúng chain của pool. Mua trên CEX rồi bán ra DEX chỉ được báo khi sàn đang cho rút đúng chain đó, và dòng `CEX cho rút cùng chain` hiện chữ xanh. Không rút hoặc không nạp được thì không báo. Mỗi coin báo khi lệch đạt 5%. Vòng sau nếu vẫn quanh mức đó thì không báo lại. Chỉ báo lại khi lệch tăng thêm 5% so với lần vừa báo: 5% rồi thì lần sau là 10%, rồi 15%. Mức đã báo được ghi vào file `.alerted-coins.txt`, nên tắt tool rồi chạy lại vẫn không báo lại đúng mức cũ. Muốn xóa bộ nhớ thì tắt tool, xóa file đó, rồi chạy lại.
 

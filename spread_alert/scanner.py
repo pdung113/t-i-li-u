@@ -61,6 +61,7 @@ class Scanner:
         self.markets = {}
         self.price_index = {}
         self.universe_at = 0.0
+        self.known_pools: set[tuple[str, str]] = set()
         self.seen_path = seen_path or Path.cwd() / ".alerted-coins.txt"
         self.seen_edges = self._load_seen()
         self.watch: dict[tuple, tuple[float, float, float]] = {}
@@ -75,7 +76,7 @@ class Scanner:
     async def scan(self, on_alert=None) -> ScanResult:
         started = time.monotonic()
         requests_before = self.dex.requests
-        await self._ensure_universe()
+        refreshed = await self._ensure_universe()
         if not self.markets:
             return ScanResult(
                 markets=0,
@@ -201,7 +202,18 @@ class Scanner:
             groups: dict[str, dict[str, list]] = defaultdict(dict)
             for (chain, address), market in self.markets.items():
                 groups[chain][address] = market.listings
+            groups, full_scan = select_scan_groups(groups, set() if refreshed else self.known_pools)
+            if full_scan:
+                log.info("Quét đủ mọi hợp đồng DEX")
+            else:
+                live = sum(len(item) for item in groups.values())
+                log.info("Quét nhanh %s pool đã có. Vòng đủ chạy lại khi tải lại hợp đồng.", live)
             pools = await self.dex.fetch_pools(groups, on_chunk=on_chunk)
+            if pools:
+                if full_scan:
+                    self.known_pools = set(pools)
+                else:
+                    self.known_pools.update(pools)
         except Exception:
             log.exception("Quét DEX lỗi")
         finally:
@@ -241,9 +253,9 @@ class Scanner:
             chains=dict(chain_counts),
         )
 
-    async def _ensure_universe(self) -> None:
+    async def _ensure_universe(self) -> bool:
         if self.markets and time.monotonic() - self.universe_at < self.config.universe_refresh_sec:
-            return
+            return False
         enabled = [name for name in self.config.exchanges if name in set(known_exchanges())]
         unknown = [name for name in self.config.exchanges if name not in set(known_exchanges())]
         for name in unknown:
@@ -261,6 +273,7 @@ class Scanner:
         if unmapped:
             skipped = ", ".join(f"{name}:{count}" for name, count in unmapped.most_common(6))
             log.info("Bỏ qua chain chưa có trên DexScreener: %s", skipped)
+        return True
 
     async def _load_exchange(self, exchange: str) -> list:
         try:
@@ -366,21 +379,21 @@ class Scanner:
         key = self._watch_key(opportunity)
         now = time.monotonic()
         previous = self.watch.get(key)
-        self.watch[key] = (opportunity.edge_pct, opportunity.cex_price, now, opportunity.dex_price)
+        sample = (opportunity.edge_pct, opportunity.cex_price, now, opportunity.dex_price)
         if previous is None:
+            self.watch[key] = sample
             return False
         prev_edge, prev_px, seen_at = previous[0], previous[1], previous[2]
         if now - seen_at < self.config.price_refresh_sec:
             return False
-        if prev_edge < self.config.spread_threshold_pct or prev_px <= 0:
-            return False
-        if abs(opportunity.cex_price - prev_px) / prev_px > 0.03:
-            return False
+        moved = prev_edge < self.config.spread_threshold_pct or prev_px <= 0
+        moved = moved or abs(opportunity.cex_price - prev_px) / prev_px > 0.03
         if opportunity.direction == "dex_dex" and len(previous) >= 4:
             prev_sell = previous[3]
             if prev_sell <= 0 or abs(opportunity.dex_price - prev_sell) / prev_sell > 0.03:
-                return False
-        return True
+                moved = True
+        self.watch[key] = sample
+        return not moved
 
     def _coin_keys(self, opportunity: Opportunity) -> set[str]:
         keys = set()
@@ -447,6 +460,28 @@ class Scanner:
                 edge = self.config.spread_threshold_pct
             found[key] = max(found.get(key, edge), edge)
         return found
+
+
+def select_scan_groups(
+    groups: dict[str, dict[str, list]],
+    known: set[tuple[str, str]],
+) -> tuple[dict[str, dict[str, list]], bool]:
+    """Return the groups to fetch, and whether this pass asks every contract.
+
+    After a full pass, later passes only ask contracts that already had a pool.
+    DexScreener allows about five requests a second, so skipping empty contracts
+    is what shortens the scan. A full pass still runs when the contract list reloads.
+    """
+    if not known:
+        return groups, True
+    picked: dict[str, dict[str, list]] = {}
+    for chain, by_address in groups.items():
+        keep = {address: listings for address, listings in by_address.items() if (chain, address) in known}
+        if keep:
+            picked[chain] = keep
+    if not picked:
+        return groups, True
+    return picked, False
 
 
 def sanity_lines(markets: dict, pools: dict) -> list[str]:

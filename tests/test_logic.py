@@ -26,7 +26,7 @@ from spread_alert.logic import (
     transfer_lines,
 )
 import spread_alert.scanner as scanner_mod
-from spread_alert.scanner import Scanner
+from spread_alert.scanner import Scanner, select_scan_groups
 from spread_alert.tax import percent_from_fee_rate, percent_from_fraction, tax_from_payload, tax_line
 from spread_alert.telegram import format_opportunity, format_price
 from spread_alert.universe import assemble_markets
@@ -589,12 +589,31 @@ class LogicTest(unittest.TestCase):
             self.assertFalse(scanner._price_confirmed(live))
             self.assertFalse(scanner._price_confirmed(live))
             key = scanner._watch_key(live)
+            seen_at = scanner.watch[key][2]
+            self.assertFalse(scanner._price_confirmed(live))
+            self.assertEqual(scanner.watch[key][2], seen_at)
             edge, price, _seen = scanner.watch[key][:3]
             scanner.watch[key] = (edge, price, time.monotonic() - 10)
             self.assertTrue(scanner._price_confirmed(live))
             scanner.watch[key] = (14.0, 0.0008409, time.monotonic() - 10)
             moved = _opportunity(edge_pct=6, cex_price=0.0009683, address="0xabc")
             self.assertFalse(scanner._price_confirmed(moved))
+
+    def test_fast_scan_asks_only_contracts_that_already_have_a_pool(self):
+        groups = {
+            "base": {"0xaaa": ["eth"], "0xbbb": ["empty"]},
+            "ethereum": {"0xccc": ["eth"], "0xddd": ["empty"]},
+        }
+        full, is_full = select_scan_groups(groups, set())
+        self.assertTrue(is_full)
+        self.assertEqual(full, groups)
+        fast, is_full = select_scan_groups(groups, {("base", "0xaaa"), ("ethereum", "0xccc")})
+        self.assertFalse(is_full)
+        self.assertEqual(set(fast["base"]), {"0xaaa"})
+        self.assertEqual(set(fast["ethereum"]), {"0xccc"})
+        again, is_full = select_scan_groups(groups, {("solana", "0xmissing")})
+        self.assertTrue(is_full)
+        self.assertEqual(again, groups)
 
     def test_dex_spread_buys_the_cheaper_chain(self):
         eth = _listing("binance", "ETH", 3200, bid=3190, ask=3210)
