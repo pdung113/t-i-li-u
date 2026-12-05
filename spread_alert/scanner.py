@@ -19,6 +19,7 @@ from spread_alert.logic import (
     Opportunity,
     best_opportunity,
     cex_spreads,
+    dex_spreads,
     coin_identity,
     normalize_address,
     raw_spread_pct,
@@ -116,13 +117,19 @@ class Scanner:
                         alerts.append(item)
                     if self.session is not None:
                         found = await lookup_tax(self.session, item.chain, item.address)
+                        changes: dict = {}
                         if found is not None:
-                            item = replace(
-                                item,
-                                buy_tax=found.buy,
-                                sell_tax=found.sell,
-                                transfer_tax=found.transfer,
-                            )
+                            changes.update(buy_tax=found.buy, sell_tax=found.sell, transfer_tax=found.transfer)
+                        if item.direction == "dex_dex" and item.sell_address:
+                            sold = await lookup_tax(self.session, item.sell_chain, item.sell_address)
+                            if sold is not None:
+                                changes.update(
+                                    sell_buy_tax=sold.buy,
+                                    sell_sell_tax=sold.sell,
+                                    sell_transfer_tax=sold.transfer,
+                                )
+                        if changes:
+                            item = replace(item, **changes)
                             async with lock:
                                 if alerts:
                                     alerts[-1] = item
@@ -168,6 +175,15 @@ class Scanner:
                 except Exception:
                     log.exception("Bỏ %s trên %s vì lỗi tính lệch", address, chain)
 
+        async def _emit_dex() -> None:
+            spreads = dex_spreads(
+                self.markets,
+                pools,
+                max_spread=self.config.max_spread_pct,
+            )
+            for opportunity in spreads:
+                await _consider(opportunity)
+
         async def _emit_cex() -> None:
             spreads = cex_spreads(
                 self.markets,
@@ -198,6 +214,10 @@ class Scanner:
                 await _emit_cex()
             except Exception:
                 log.exception("Quét chênh lệch giữa các sàn CEX lỗi")
+            try:
+                await _emit_dex()
+            except Exception:
+                log.exception("Quét chênh lệch giữa các pool DEX lỗi")
             pending.put_nowait(None)
             try:
                 await sender_task
@@ -296,6 +316,8 @@ class Scanner:
             opportunity.chain,
             opportunity.address,
             opportunity.direction,
+            opportunity.sell_chain,
+            opportunity.sell_address,
         )
 
     async def _kucoin_still_open(self, opportunity: Opportunity) -> Opportunity | None:
@@ -303,7 +325,7 @@ class Scanner:
 
         allTickers sometimes prints a tiny ask that the page never traded.
         """
-        if opportunity.exchange != "kucoin" or opportunity.direction == "cex_cex":
+        if opportunity.direction in {"cex_cex", "dex_dex"} or opportunity.exchange != "kucoin":
             return opportunity
         if self.session is None:
             return None
@@ -344,15 +366,21 @@ class Scanner:
         key = self._watch_key(opportunity)
         now = time.monotonic()
         previous = self.watch.get(key)
-        self.watch[key] = (opportunity.edge_pct, opportunity.cex_price, now)
+        self.watch[key] = (opportunity.edge_pct, opportunity.cex_price, now, opportunity.dex_price)
         if previous is None:
             return False
-        prev_edge, prev_px, seen_at = previous
+        prev_edge, prev_px, seen_at = previous[0], previous[1], previous[2]
         if now - seen_at < self.config.price_refresh_sec:
             return False
         if prev_edge < self.config.spread_threshold_pct or prev_px <= 0:
             return False
-        return abs(opportunity.cex_price - prev_px) / prev_px <= 0.03
+        if abs(opportunity.cex_price - prev_px) / prev_px > 0.03:
+            return False
+        if opportunity.direction == "dex_dex" and len(previous) >= 4:
+            prev_sell = previous[3]
+            if prev_sell <= 0 or abs(opportunity.dex_price - prev_sell) / prev_sell > 0.03:
+                return False
+        return True
 
     def _coin_keys(self, opportunity: Opportunity) -> set[str]:
         keys = set()
@@ -362,6 +390,8 @@ class Scanner:
                 keys.add(name)
         if opportunity.address:
             keys.add(f"{opportunity.chain}:{normalize_address(opportunity.address)}")
+        if opportunity.sell_address:
+            keys.add(f"{opportunity.sell_chain}:{normalize_address(opportunity.sell_address)}")
         return keys
 
     def _due(self, opportunity: Opportunity) -> bool:

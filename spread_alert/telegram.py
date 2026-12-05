@@ -7,7 +7,14 @@ import logging
 
 import aiohttp
 
-from spread_alert.logic import EXCHANGE_NAMES, Opportunity, _status_line, chain_label, transfer_lines
+from spread_alert.logic import (
+    EXCHANGE_NAMES,
+    Opportunity,
+    _status_line,
+    chain_label,
+    dex_route_lines,
+    transfer_lines,
+)
 from spread_alert.tax import tax_line
 
 log = logging.getLogger(__name__)
@@ -87,6 +94,8 @@ def _paint_notes(notes: list[str]) -> list[str]:
         safe = html.escape(note)
         if note in {"CEX cho rút cùng chain", "CEX cho nạp cùng chain"}:
             chunk.append(f"+ {safe}")
+        elif note.startswith("Cùng chain"):
+            chunk.append(f"+ {safe}")
         elif note.startswith("Chain:") and "Cùng mạng" in note:
             chunk.append(f"+ {safe}")
         elif note.startswith("Chain DEX:") and "Cùng chain" in note:
@@ -106,9 +115,15 @@ def _paint_notes(notes: list[str]) -> list[str]:
     return painted
 
 
+def _dex_name(dex: str) -> str:
+    return dex.replace("_", " ").title()
+
+
 def format_opportunity(opp: Opportunity) -> str:
     if opp.direction == "cex_cex":
         return _format_cex_pair(opp)
+    if opp.direction == "dex_dex":
+        return _format_dex_pair(opp)
     venue = EXCHANGE_NAMES.get(opp.exchange, opp.exchange)
     dex = opp.dex.replace("_", " ").title()
     pool = chain_label(opp.chain)
@@ -149,6 +164,62 @@ def format_opportunity(opp: Opportunity) -> str:
     venue_url = trade_url(opp.exchange, opp.base, opp.pair)
     if venue_url:
         links.append(f'<a href="{html.escape(venue_url, quote=True)}">{html.escape(venue)}</a>')
+    if links:
+        lines.append(" · ".join(links))
+    return "\n".join(lines)
+
+
+def _format_dex_pair(opp: Opportunity) -> str:
+    buy_chain = chain_label(opp.chain)
+    sell_chain = chain_label(opp.sell_chain)
+    buy_dex = _dex_name(opp.dex)
+    sell_dex = _dex_name(opp.sell_exchange or opp.dex)
+    sell_symbol = opp.sell_base_symbol or opp.dex_symbol
+    sell_quote = opp.sell_quote_symbol or opp.quote_symbol
+    lines = [
+        f"<b>⚡ {html.escape(opp.base)}</b>  {opp.edge_pct:.2f}%",
+        html.escape(f"Mua {buy_dex} ({buy_chain}) → bán {sell_dex} ({sell_chain})"),
+        html.escape(f"Hai pool DEX, {buy_chain} đang rẻ hơn {sell_chain}"),
+        "",
+        f"Mua {html.escape(buy_chain)}: <b>{format_price(opp.cex_price)}</b> ({html.escape(opp.dex_symbol)}/{html.escape(opp.quote_symbol)})",
+        f"Bán {html.escape(sell_chain)}: <b>{format_price(opp.dex_price)}</b> ({html.escape(sell_symbol)}/{html.escape(sell_quote)})",
+        f"Liquidity {html.escape(buy_chain)}: {format_usd(opp.liquidity_usd)}",
+    ]
+    if opp.liquidity_base is not None or opp.liquidity_quote is not None:
+        parts = []
+        if opp.liquidity_base is not None:
+            parts.append(f"{format_amount(opp.liquidity_base)} {html.escape(opp.dex_symbol)}")
+        if opp.liquidity_quote is not None:
+            parts.append(f"{format_amount(opp.liquidity_quote)} {html.escape(opp.quote_symbol)}")
+        lines.append(f"Trong pool {html.escape(buy_chain)}: " + " · ".join(parts))
+    if opp.dex_volume_h24:
+        lines.append(f"Vol {html.escape(buy_chain)} 24h: {format_usd(opp.dex_volume_h24)}")
+    if opp.sell_liquidity:
+        lines.append(f"Liquidity {html.escape(sell_chain)}: {format_usd(opp.sell_liquidity)}")
+    if opp.sell_liquidity_base is not None or opp.sell_liquidity_quote is not None:
+        parts = []
+        if opp.sell_liquidity_base is not None:
+            parts.append(f"{format_amount(opp.sell_liquidity_base)} {html.escape(sell_symbol)}")
+        if opp.sell_liquidity_quote is not None:
+            parts.append(f"{format_amount(opp.sell_liquidity_quote)} {html.escape(sell_quote)}")
+        lines.append(f"Trong pool {html.escape(sell_chain)}: " + " · ".join(parts))
+    if opp.sell_volume:
+        lines.append(f"Vol {html.escape(sell_chain)} 24h: {format_usd(opp.sell_volume)}")
+    buy_tax = tax_line(opp.buy_tax, opp.sell_tax, opp.transfer_tax)
+    if buy_tax:
+        lines.append(html.escape(f"Tax {buy_chain}: {buy_tax.removeprefix('Tax DEX: ')}"))
+    sell_tax = tax_line(opp.sell_buy_tax, opp.sell_sell_tax, opp.sell_transfer_tax)
+    if sell_tax:
+        lines.append(html.escape(f"Tax {sell_chain}: {sell_tax.removeprefix('Tax DEX: ')}"))
+    lines.extend(_paint_notes(dex_route_lines(opp.chain, opp.sell_chain)))
+    lines.append(f"Hợp đồng {html.escape(buy_chain)}: <code>{html.escape(short_address(opp.address))}</code>")
+    if opp.sell_address:
+        lines.append(f"Hợp đồng {html.escape(sell_chain)}: <code>{html.escape(short_address(opp.sell_address))}</code>")
+    links = []
+    if opp.url:
+        links.append(f'<a href="{html.escape(opp.url, quote=True)}">DexScreener {html.escape(buy_chain)}</a>')
+    if opp.sell_url:
+        links.append(f'<a href="{html.escape(opp.sell_url, quote=True)}">DexScreener {html.escape(sell_chain)}</a>')
     if links:
         lines.append(" · ".join(links))
     return "\n".join(lines)
@@ -199,7 +270,7 @@ def format_startup(threshold: float, exchanges: tuple[str, ...]) -> str:
         "<b>Đã bật theo dõi chênh lệch DEX / CEX</b>\n"
         f"Ngưỡng báo: {threshold:.2f}%\n"
         f"Sàn: {html.escape(names)}\n"
-        "Mỗi vòng quét toàn bộ coin khớp hợp đồng, sát trần tốc độ DexScreener cho phép."
+        "Mỗi vòng quét toàn bộ coin khớp hợp đồng, so cả giá cùng một coin giữa các chain DEX."
     )
 
 

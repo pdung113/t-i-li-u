@@ -59,7 +59,19 @@ def _log_result(result, config: Config, top: int, once: bool) -> None:
     rows = result.leaders if once else result.alerts
     for opportunity in rows[:top]:
         venue = EXCHANGE_NAMES.get(opportunity.exchange, opportunity.exchange)
-        if opportunity.direction == "cex_cex":
+        if opportunity.direction == "dex_dex":
+            buy_dex = opportunity.dex.replace("_", " ").title()
+            sell_dex = (opportunity.sell_exchange or opportunity.dex).replace("_", " ").title()
+            logging.info(
+                "%6.2f%%  %-8s mua %-12s %s  bán %-12s %s",
+                opportunity.edge_pct,
+                opportunity.base,
+                f"{buy_dex}/{opportunity.chain}",
+                format_price(opportunity.cex_price),
+                f"{sell_dex}/{opportunity.sell_chain}",
+                format_price(opportunity.dex_price),
+            )
+        elif opportunity.direction == "cex_cex":
             sell = EXCHANGE_NAMES.get(opportunity.sell_exchange, opportunity.sell_exchange)
             logging.info(
                 "%6.2f%%  %-8s mua %-12s %s  bán %-12s %s  %s",

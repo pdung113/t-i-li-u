@@ -414,6 +414,17 @@ class Opportunity:
     sell_exchange: str = ""
     sell_gates: tuple[ChainGate, ...] = ()
     sell_volume: float | None = None
+    sell_chain: str = ""
+    sell_address: str = ""
+    sell_url: str = ""
+    sell_liquidity: float | None = None
+    sell_liquidity_base: float | None = None
+    sell_liquidity_quote: float | None = None
+    sell_base_symbol: str = ""
+    sell_quote_symbol: str = ""
+    sell_buy_tax: float | None = None
+    sell_sell_tax: float | None = None
+    sell_transfer_tax: float | None = None
 
 
 def _optional_amount(value: object) -> float | None:
@@ -520,6 +531,100 @@ def best_opportunity(
         if best is None or opportunity.edge_pct > best.edge_pct:
             best = opportunity
     return best
+
+
+def dex_spreads(
+    markets: dict,
+    pools: dict,
+    *,
+    max_spread: float,
+) -> list[Opportunity]:
+    """Same coin on two DEX pools. Buy the cheap chain, sell the expensive one.
+
+    Pools are the same coin only when one CEX listing is attached to both
+    contracts. A shared ticker is not enough. One coin produces one alert:
+    the widest gap that is still inside the max spread.
+    """
+    grouped: dict[int, tuple[Listing, dict[tuple[str, str], Pool]]] = {}
+    for (chain, address), market in markets.items():
+        pool = pools.get((chain, address))
+        if pool is None or pool.price_usd <= 0:
+            continue
+        seen_ids: set[int] = set()
+        for listing in market.listings:
+            marker = id(listing)
+            if marker in seen_ids or is_ignored_asset(listing.base, listing.name):
+                continue
+            seen_ids.add(marker)
+            bucket = grouped.get(marker)
+            if bucket is None:
+                grouped[marker] = (listing, {(chain, address): pool})
+            else:
+                bucket[1][(chain, address)] = pool
+
+    best: dict[str, Opportunity] = {}
+    for listing, rows in grouped.values():
+        usable: list[tuple[tuple[str, str], Pool, float, float]] = []
+        for key, pool in rows.items():
+            matched, divisor = symbols_match(listing.base, pool.base_symbol)
+            if not matched or divisor <= 0:
+                continue
+            unit = pool.price_usd * divisor
+            if unit <= 0:
+                continue
+            usable.append((key, pool, unit, divisor))
+        if len(usable) < 2:
+            continue
+        same_unit = len({item[3] for item in usable}) == 1
+        price_of = (lambda item: item[1].price_usd) if same_unit else (lambda item: item[2])
+        cheap_key, cheap, _cheap_unit, _cheap_div = min(usable, key=price_of)
+        rich_key, rich, _rich_unit, _rich_div = max(usable, key=price_of)
+        cheap_px = price_of((cheap_key, cheap, _cheap_unit, _cheap_div))
+        rich_px = price_of((rich_key, rich, _rich_unit, _rich_div))
+        if cheap_key == rich_key or cheap_px <= 0:
+            continue
+        edge = (rich_px - cheap_px) / cheap_px * 100.0
+        if edge <= 0 or edge > max_spread:
+            continue
+        name = coin_identity(listing.base)
+        if not name:
+            continue
+        current = best.get(name)
+        if current is not None and edge <= current.edge_pct:
+            continue
+        cheap_chain, cheap_address = cheap_key
+        rich_chain, rich_address = rich_key
+        best[name] = Opportunity(
+            exchange=cheap.dex,
+            base=listing.base,
+            pair=listing.pair,
+            chain=cheap.chain or cheap_chain,
+            address=cheap_address,
+            dex=cheap.dex,
+            url=cheap.url,
+            direction="dex_dex",
+            edge_pct=edge,
+            cex_price=cheap_px,
+            dex_price=rich_px,
+            liquidity_usd=cheap.liquidity_usd,
+            quote_volume=None,
+            dex_symbol=cheap.base_symbol,
+            quote_symbol=cheap.quote_symbol,
+            liquidity_base=cheap.liquidity_base,
+            liquidity_quote=cheap.liquidity_quote,
+            dex_volume_h24=cheap.volume_h24,
+            sell_exchange=rich.dex,
+            sell_chain=rich.chain or rich_chain,
+            sell_address=rich_address,
+            sell_url=rich.url,
+            sell_liquidity=rich.liquidity_usd,
+            sell_liquidity_base=rich.liquidity_base,
+            sell_liquidity_quote=rich.liquidity_quote,
+            sell_base_symbol=rich.base_symbol,
+            sell_quote_symbol=rich.quote_symbol,
+            sell_volume=rich.volume_h24,
+        )
+    return list(best.values())
 
 
 def cex_spreads(
@@ -878,6 +983,19 @@ _WITHDRAW_PAGE = {
 
 def chain_label(chain: str) -> str:
     return _CHAIN_LABELS.get(chain, chain or "?")
+
+
+def dex_route_lines(buy_chain: str, sell_chain: str) -> list[str]:
+    """How to move a coin from the cheap DEX chain to the expensive one."""
+    buy = chain_label(buy_chain)
+    sell = chain_label(sell_chain)
+    if buy_chain and buy_chain == sell_chain:
+        return [f"Cùng chain {buy}, không cần cầu"]
+    routes = _BRIDGES.get(frozenset({buy_chain, sell_chain}), ()) if buy_chain and sell_chain else ()
+    if routes:
+        joined = ", ".join(f"{name} {url}" for name, url in routes[:2])
+        return [f"Cầu {buy} → {sell}: {joined}"]
+    return [f"Khác chain {buy} → {sell}. Thử https://app.debridge.finance hoặc https://app.across.to"]
 
 
 def flag_open(value: object) -> bool | None:

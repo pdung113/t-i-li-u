@@ -16,6 +16,7 @@ from spread_alert.logic import (
     anchor_indexes,
     best_opportunity,
     cex_spreads,
+    dex_spreads,
     chain_id,
     clean_address,
     is_ignored_asset,
@@ -588,12 +589,83 @@ class LogicTest(unittest.TestCase):
             self.assertFalse(scanner._price_confirmed(live))
             self.assertFalse(scanner._price_confirmed(live))
             key = scanner._watch_key(live)
-            edge, price, _seen = scanner.watch[key]
+            edge, price, _seen = scanner.watch[key][:3]
             scanner.watch[key] = (edge, price, time.monotonic() - 10)
             self.assertTrue(scanner._price_confirmed(live))
             scanner.watch[key] = (14.0, 0.0008409, time.monotonic() - 10)
             moved = _opportunity(edge_pct=6, cex_price=0.0009683, address="0xabc")
             self.assertFalse(scanner._price_confirmed(moved))
+
+    def test_dex_spread_buys_the_cheaper_chain(self):
+        eth = _listing("binance", "ETH", 3200, bid=3190, ask=3210)
+        base = "0x4200000000000000000000000000000000000006"
+        main = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+        markets = {
+            ("base", base): Market(chain="base", address=base, listings=[eth]),
+            ("ethereum", main): Market(chain="ethereum", address=main, listings=[eth]),
+        }
+        pools = {
+            ("base", base): _pool(
+                chain="base",
+                dex="aerodrome",
+                url="https://dexscreener.com/base/eth",
+                base_symbol="WETH",
+                quote_symbol="USDC",
+                price_usd=3000,
+                liquidity_usd=2_000_000,
+                volume_h24=500_000,
+            ),
+            ("ethereum", main): _pool(
+                chain="ethereum",
+                dex="uniswap",
+                url="https://dexscreener.com/ethereum/eth",
+                base_symbol="WETH",
+                quote_symbol="USDC",
+                price_usd=3300,
+                liquidity_usd=8_000_000,
+                volume_h24=2_000_000,
+            ),
+        }
+        found = dex_spreads(markets, pools, max_spread=80)
+        self.assertEqual(len(found), 1)
+        hit = found[0]
+        self.assertEqual(hit.direction, "dex_dex")
+        self.assertEqual(hit.chain, "base")
+        self.assertEqual(hit.sell_chain, "ethereum")
+        self.assertAlmostEqual(hit.edge_pct, 10.0)
+        self.assertAlmostEqual(hit.cex_price, 3000)
+        self.assertAlmostEqual(hit.dex_price, 3300)
+        text = format_opportunity(hit)
+        self.assertIn("Mua Aerodrome (Base)", text)
+        self.assertIn("bán Uniswap (Ethereum)", text)
+        self.assertIn("Superbridge", text)
+        self.assertIn(base[:6], text)
+        self.assertIn(main[:6], text)
+
+        gate = _listing("gate", "ETH", 3200)
+        markets[("base", base)].listings.append(gate)
+        markets[("ethereum", main)].listings.append(gate)
+        again = dex_spreads(markets, pools, max_spread=80)
+        self.assertEqual(len(again), 1)
+
+        wild = dict(pools)
+        wild[("ethereum", main)] = _pool(
+            chain="ethereum",
+            dex="uniswap",
+            base_symbol="WETH",
+            quote_symbol="USDC",
+            price_usd=9000,
+            liquidity_usd=8_000_000,
+        )
+        self.assertEqual(dex_spreads(markets, wild, max_spread=80), [])
+        self.assertEqual(dex_spreads({("base", base): markets[("base", base)]}, pools, max_spread=80), [])
+
+        other = _listing("binance", "DOGE", 0.1)
+        split = {
+            ("base", base): Market(chain="base", address=base, listings=[eth]),
+            ("ethereum", main): Market(chain="ethereum", address=main, listings=[other]),
+        }
+        self.assertEqual(dex_spreads(split, pools, max_spread=80), [])
 
     def test_cex_spread_requires_the_same_open_network(self):
         cheap = _tradable(_listing("binance", "ENJ", 1, bid=0.99, ask=1.0))
